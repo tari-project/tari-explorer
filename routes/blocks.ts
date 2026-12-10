@@ -31,16 +31,17 @@ import { collectAsyncIterable } from "../utils/grpcHelpers.js";
 import { BlockHeaderResponse } from "@/grpc-gen/base_node.js";
 const router = express.Router();
 
-function fromHexString(hexString: string): number[] {
-  const res: number[] = [];
-  for (let i = 0; i < hexString.length; i += 2) {
-    res.push(Number("0x" + hexString.substring(i, i + 2)));
-  }
-  return res;
-}
+const MAX_U64 = 18446744073709551615n;
+const HEX_64_RE = /^[0-9a-fA-F]{64}$/;
+const UINT_RE = /^\d+$/;
 
 router.get("/stats", async function (req: Request, res: Response) {
-  let limit = parseInt((req.query.limit as string | undefined) || "20");
+  const parsedLimit = parseInt(
+    (req.query.limit as string | undefined) || "20",
+    10,
+  );
+  let limit =
+    Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 20;
   if (limit > 100) {
     limit = 100;
   }
@@ -69,27 +70,47 @@ router.get("/stats", async function (req: Request, res: Response) {
     .sort((a, b) => Number(b.height - a.height));
 
   res.header("Cache-Control", cacheSettings.index);
-  res.json(stats);
+  res.json(sanitizeBigInts(stats));
 });
 
 router.get("/:height_or_hash", async function (req: Request, res: Response) {
   const client = createClient();
   const height_or_hash = req.params.height_or_hash;
   let height: bigint;
-  if (height_or_hash.length === 64) {
+  if (HEX_64_RE.test(height_or_hash)) {
     const block = await client.getHeaderByHash({
-      hash: Buffer.from(fromHexString(height_or_hash)),
+      hash: Buffer.from(height_or_hash, "hex"),
     });
     if (!block) {
       res.status(404);
-      res.render("404", {
-        message: `Block with hash ${height_or_hash} not found`,
-      });
+      if (req.query.json !== undefined) {
+        res.json({ error: `Block with hash ${height_or_hash} not found` });
+      } else {
+        res.render("404", {
+          message: `Block with hash ${height_or_hash} not found`,
+        });
+      }
       return;
     }
-    height = block.header?.height || 0n;
-  } else {
+    height = block.header?.height ?? 0n;
+  } else if (
+    UINT_RE.test(height_or_hash) &&
+    BigInt(height_or_hash) <= MAX_U64
+  ) {
     height = BigInt(height_or_hash);
+  } else {
+    res.status(400);
+    if (req.query.json !== undefined) {
+      res.json({
+        error:
+          "Invalid block height or hash parameter. Must be a 64-character hex hash or non-negative 64-bit integer.",
+      });
+    } else {
+      res.render("404", {
+        message: `Invalid block height or hash ${height_or_hash}`,
+      });
+    }
+    return;
   }
 
   const request = { heights: [height] };
@@ -97,7 +118,11 @@ router.get("/:height_or_hash", async function (req: Request, res: Response) {
   const block: HistoricalBlock[] = await cache.get(client.getBlocks, request);
   if (!block || block.length === 0) {
     res.status(404);
-    res.render("404", { message: `Block at height ${height} not found` });
+    if (req.query.json !== undefined) {
+      res.json({ error: `Block at height ${height} not found` });
+    } else {
+      res.render("404", { message: `Block at height ${height} not found` });
+    }
     return;
   }
   const headers_with_reward: BlockHeaderResponse[] = await cache.get(
@@ -110,7 +135,7 @@ router.get("/:height_or_hash", async function (req: Request, res: Response) {
 
   // Calculate statistics
   const { totalCoinbaseXtm, numCoinbases, numOutputsNoCoinbases, numInputs } =
-    miningStats(block, headers_with_reward[0].reward);
+    miningStats(block, headers_with_reward?.[0]?.reward ?? 0n);
 
   const outputs_from = +(req.query.outputs_from || 0);
   const outputs_to = +(req.query.outputs_to || 10);
@@ -258,7 +283,7 @@ router.get("/:height_or_hash", async function (req: Request, res: Response) {
 
   const nextHeight = height + 1n;
   let nextLink: string | null = `/blocks/${nextHeight}`;
-  if (height === tipHeight) nextLink = null;
+  if (height >= tipHeight) nextLink = null;
 
   if (tipHeight - height >= cacheSettings.oldBlockDeltaTip) {
     res.setHeader("Cache-Control", cacheSettings.oldBlocks);
@@ -286,14 +311,15 @@ router.get("/:height_or_hash", async function (req: Request, res: Response) {
     numCoinbases,
     numOutputsNoCoinbases,
   };
+  const sanitized = sanitizeBigInts(json);
   if (req.query.json !== undefined) {
-    res.json(json);
+    res.json(sanitized);
   } else {
-    res.render("blocks", sanitizeBigInts(json));
+    res.render("blocks", sanitized);
   }
 });
 
-router.get("/tip/height", async function (req: Request, res: Response) {
+router.get("/tip/height", async function (_req: Request, res: Response) {
   let tip: { height: bigint; timestamp: bigint } = {
     height: 0n,
     timestamp: 0n,
@@ -315,20 +341,25 @@ router.get("/tip/height", async function (req: Request, res: Response) {
     const client = createClient();
     const tipInfo = await client.getTipInfo({});
     tip = {
-      height: tipInfo?.metadata?.best_block_height || 0n,
-      timestamp: tipInfo?.metadata?.timestamp || 0n,
+      height: tipInfo?.metadata?.best_block_height ?? 0n,
+      timestamp: tipInfo?.metadata?.timestamp ?? 0n,
     };
   }
   res.header("Cache-Control", cacheSettings.index);
-  res.json(tip);
+  res.json(sanitizeBigInts(tip));
 });
 
 router.get("/:height/header", async function (req: Request, res: Response) {
   const { height } = req.params;
-  // Validate that height is a string representing a non-negative integer
-  if (typeof height !== "string" || !/^\d+$/.test(height)) {
+  // Validate that height is a string representing a non-negative 64-bit integer
+  if (
+    typeof height !== "string" ||
+    !UINT_RE.test(height) ||
+    BigInt(height) > MAX_U64
+  ) {
     res.status(400).json({
-      error: "Invalid block height parameter. Must be a non-negative integer.",
+      error:
+        "Invalid block height parameter. Must be a non-negative 64-bit integer.",
     });
     return;
   }
@@ -342,13 +373,21 @@ router.get("/:height/header", async function (req: Request, res: Response) {
     hash: "" as string | undefined,
     timestamp: 0n,
   };
+  let found = false;
   for await (const value of headers) {
-    result.height = value.block?.header?.height || null;
-    result.hash = value.block?.header?.hash.toString("hex");
-    result.timestamp = value.block?.header?.timestamp || 0n;
+    if (value.block?.header) {
+      found = true;
+      result.height = value.block.header.height ?? null;
+      result.hash = value.block.header.hash.toString("hex");
+      result.timestamp = value.block.header.timestamp ?? 0n;
+    }
+  }
+  if (!found || result.height === null) {
+    res.status(404).json({ error: `Block at height ${height} not found` });
+    return;
   }
   res.header("Cache-Control", cacheSettings.oldBlocks);
-  res.json(result);
+  res.json(sanitizeBigInts(result));
 });
 
 export default router;

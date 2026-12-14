@@ -25,6 +25,7 @@ import express from "express";
 import cacheSettings from "../cacheSettings.js";
 import { collectAsyncIterable } from "../utils/grpcHelpers.js";
 import { sanitizeBigInts } from "../utils/sanitizeObject.js";
+import { aggregateMinerStats } from "../utils/minersAggregation.js";
 
 const router = express.Router();
 
@@ -35,108 +36,7 @@ router.get("/", async function (req: express.Request, res: express.Response) {
     client.getNetworkDifficulty({ from_tip: 720n }),
   );
 
-  const data: any = {
-    num_blocks: lastDifficulties.length,
-    difficulties: lastDifficulties,
-    extras: [],
-    unique_ids: {},
-    os: {},
-    versions: {},
-    now: Math.floor(Date.now() / 1000),
-  };
-
-  for (let i = 0; i < lastDifficulties.length; i++) {
-    const extra = lastDifficulties[i].coinbase_extras.join("|");
-    const split = extra.split(",");
-
-    let unique_id =
-      lastDifficulties[i]?.coinbase_extras[0]?.toString() || "" === ""
-        ? "Non-universe miner"
-        : lastDifficulties[i]?.coinbase_extras[0]?.toString();
-    let os = "Non-universe miner";
-    let version = "Non-universe miner";
-
-    if (split.length >= 6) {
-      unique_id = split[1];
-      os = split[4];
-      version = split[5];
-    }
-
-    if (data.unique_ids[unique_id] === undefined) {
-      data.unique_ids[unique_id] = {
-        sha: {
-          count: 0,
-          version: version,
-          os: os,
-          last_block_time: 0,
-          time_since_last_block: null,
-          recent_blocks: 0,
-        },
-        randomx: {
-          count: 0,
-          version: version,
-          os: os,
-          last_block_time: 0,
-          time_since_last_block: null,
-          recent_blocks: 0,
-        },
-      };
-    }
-    data.unique_ids[unique_id][
-      lastDifficulties[i].pow_algo === 0n ? "randomx" : "sha"
-    ].count += 1;
-    data.unique_ids[unique_id][
-      lastDifficulties[i].pow_algo === 0n ? "randomx" : "sha"
-    ].version = version;
-    data.unique_ids[unique_id][
-      lastDifficulties[i].pow_algo === 0n ? "randomx" : "sha"
-    ].last_block_time = lastDifficulties[i].timestamp;
-    data.unique_ids[unique_id][
-      lastDifficulties[i].pow_algo === 0n ? "randomx" : "sha"
-    ].time_since_last_block = Math.ceil(
-      (data.now - Number(lastDifficulties[i].timestamp)) / 60,
-    );
-
-    if (
-      data.unique_ids[unique_id][
-        lastDifficulties[i].pow_algo === 0n ? "randomx" : "sha"
-      ].time_since_last_block < 120
-    ) {
-      data.unique_ids[unique_id][
-        lastDifficulties[i].pow_algo === 0n ? "randomx" : "sha"
-      ].recent_blocks += 1;
-    }
-
-    if (data.os[os] === undefined) {
-      data.os[os] = 0;
-    }
-    data.os[os] += 1;
-    if (data.versions[version] === undefined) {
-      data.versions[version] = 0;
-    }
-    data.versions[version] += 1;
-
-    data.extras.push({
-      height: lastDifficulties[i].height,
-      extra: extra,
-      unique_id,
-      os,
-      version,
-    });
-  }
-
-  data.active_miners = {};
-  for (const unique_id of Object.keys(data.unique_ids)) {
-    console.log(unique_id);
-    const miner = data.unique_ids[unique_id];
-    console.log(miner);
-    if (
-      (miner.sha.time_since_last_block || 1000) < 120 ||
-      (miner.randomx.time_since_last_block || 1000) < 120
-    ) {
-      data.active_miners[unique_id] = miner;
-    }
-  }
+  const data = aggregateMinerStats(lastDifficulties);
 
   if (req.query.json !== undefined) {
     res.json(data);

@@ -1,12 +1,16 @@
 import { handleGrpcResult } from "./utils/grpcHelpers.js";
 import JSONbig from "json-bigint";
-JSONbig({ useNativeBigInt: true });
+
+const jsonBig = JSONbig({ useNativeBigInt: true });
 
 const DEFAULT_CACHE_SIZE = 1000;
 
-class Cache<T> {
+export class Cache<T> {
   limit: number;
   cache: Map<string, T>;
+  private funcIds: WeakMap<(...args: any[]) => any, number>;
+  private nextFuncId: number;
+
   constructor(limit: number) {
     // A non-numeric or non-positive limit would silently disable eviction --
     // every `size >= NaN` comparison is false -- so fall back to the default.
@@ -15,9 +19,23 @@ class Cache<T> {
         ? Math.floor(limit)
         : DEFAULT_CACHE_SIZE;
     this.cache = new Map();
+    this.funcIds = new WeakMap();
+    this.nextFuncId = 1;
+  }
+
+  private getFuncId(func: (...args: any[]) => any): number {
+    let id = this.funcIds.get(func);
+    if (id === undefined) {
+      id = this.nextFuncId++;
+      this.funcIds.set(func, id);
+    }
+    return id;
   }
 
   set(key: string, value: T) {
+    if (this.cache.has(key)) {
+      this.cache.delete(key);
+    }
     while (this.cache.size >= this.limit) {
       const firstItemKey = this.cache.keys().next().value;
       if (firstItemKey === undefined) break;
@@ -30,7 +48,7 @@ class Cache<T> {
     func: (args: any) => Promise<T> | AsyncIterable<T>,
     args: any,
   ): Promise<T | T[]> {
-    const cache_key = JSON.stringify(args);
+    const cache_key = `${this.getFuncId(func)}:${jsonBig.stringify(args)}`;
     if (this.cache.has(cache_key)) {
       const temp = this.cache.get(cache_key)!;
       this.cache.delete(cache_key);
@@ -39,7 +57,16 @@ class Cache<T> {
     }
 
     const result = await handleGrpcResult(func(args));
-    this.set(cache_key, result as any);
+    // Never cache absent/empty results (e.g. queries for future block heights),
+    // otherwise an unauthenticated caller can poison the cache permanently for
+    // upcoming blocks and break tip/homepage refreshes until server restart.
+    if (
+      result !== null &&
+      result !== undefined &&
+      (!Array.isArray(result) || result.length > 0)
+    ) {
+      this.set(cache_key, result as any);
+    }
     return result;
   }
 }

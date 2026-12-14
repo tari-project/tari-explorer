@@ -25,18 +25,47 @@ import express from "express";
 import cacheSettings from "../cacheSettings.js";
 import { sanitizeBigInts } from "../utils/sanitizeObject.js";
 import { collectAsyncIterable } from "../utils/grpcHelpers.js";
+import {
+  MAX_SEARCH_INPUTS,
+  parseCommaSeparatedQuery,
+} from "../utils/searchLimits.js";
 const router = express.Router();
 
 router.get("/", async function (req: express.Request, res: express.Response) {
   res.setHeader("Cache-Control", cacheSettings.newBlocks);
   const client = createClient();
-  const nonces = ((req.query.nonces || "") as string)
-    .split(",")
-    .map((ref) => ref.trim().toLowerCase())
+  const parsedNonces = parseCommaSeparatedQuery(
+    req.query.nonces,
+    MAX_SEARCH_INPUTS,
+  );
+  const parsedSignatures = parseCommaSeparatedQuery(
+    req.query.signatures,
+    MAX_SEARCH_INPUTS,
+  );
+  if (
+    parsedNonces.invalidType ||
+    parsedSignatures.invalidType ||
+    parsedNonces.tooMany ||
+    parsedSignatures.tooMany
+  ) {
+    const errorMsg =
+      parsedNonces.invalidType || parsedSignatures.invalidType
+        ? "Invalid search query parameter"
+        : `Too many kernel inputs (maximum ${MAX_SEARCH_INPUTS})`;
+    res.status(400);
+    if (req.query.json !== undefined) {
+      res.json({ error: errorMsg });
+    } else {
+      res.render("error", { message: errorMsg, error: { status: 400 } });
+    }
+    return;
+  }
+
+  const nonces = parsedNonces.values
+    .map((ref) => ref.toLowerCase())
     .filter((ref) => /^[a-fA-F0-9]{64}$/.test(ref));
-  const signatures = ((req.query.signatures || "") as string)
-    .split(",")
-    .map((ref) => ref.trim().toLowerCase())
+  const signatures = parsedSignatures.values
+    .map((ref) => ref.toLowerCase())
     .filter((ref) => /^[a-fA-F0-9]{64}$/.test(ref));
 
   if (

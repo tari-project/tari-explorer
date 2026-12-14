@@ -26,6 +26,10 @@ import cacheSettings from "../cacheSettings.js";
 import cache from "../cache.js";
 import { sanitizeBigInts } from "../utils/sanitizeObject.js";
 import { collectAsyncIterable } from "../utils/grpcHelpers.js";
+import {
+  MAX_SEARCH_INPUTS,
+  parseCommaSeparatedQuery,
+} from "../utils/searchLimits.js";
 const router = express.Router();
 
 export interface SearchResult {
@@ -58,26 +62,31 @@ router.get("/", async function (req: express.Request, res: express.Response) {
   res.setHeader("Cache-Control", cacheSettings.newBlocks);
   const client = createClient();
 
+  // Input processing - validate type and bound cardinality before hitting gRPC/cache
+  const parsedQuery = parseCommaSeparatedQuery(
+    req.query.hash_or_number,
+    MAX_SEARCH_INPUTS,
+  );
+  if (parsedQuery.invalidType || parsedQuery.tooMany) {
+    const errorMsg = parsedQuery.invalidType
+      ? "Invalid search query parameter"
+      : `Too many search inputs (maximum ${MAX_SEARCH_INPUTS})`;
+    res.status(400);
+    if (req.query.json !== undefined) {
+      res.json({ error: errorMsg });
+    } else {
+      res.render("error", { message: errorMsg, error: { status: 400 } });
+    }
+    return;
+  }
+
   // Input processing - all inputs
   const all_inputs = Array.from(
-    new Set(
-      ((req.query.hash_or_number || "") as string)
-        .split(",")
-        .filter((ref) => ref !== "") // Remove empty strings
-        .map((ref) => ref.trim().toLowerCase()), // Remove extra spaces
-    ),
+    new Set(parsedQuery.values.map((ref) => ref.toLowerCase())),
   );
 
   // Input processing - extract hashes
-  const hashes = Array.from(
-    new Set(
-      ((req.query.hash_or_number || "") as string)
-        .split(",")
-        .filter((ref) => ref !== "") // Remove empty strings
-        .map((ref) => ref.trim().toLowerCase()) // Remove extra spaces
-        .filter((ref) => /^[a-fA-F0-9]{64}$/.test(ref)), // Validate format
-    ),
-  );
+  const hashes = all_inputs.filter((ref) => /^[a-fA-F0-9]{64}$/.test(ref));
   const hashesMap: Map<string, HashData> = new Map();
   for (const hash of hashes) {
     const entry: HashData = {
@@ -91,10 +100,7 @@ router.get("/", async function (req: express.Request, res: express.Response) {
   // Input processing - extract heights
   const heights = Array.from(
     new Set(
-      ((req.query.hash_or_number || "") as string)
-        .split(",")
-        .filter((ref) => ref !== "") // Remove empty strings
-        .map((ref) => ref.trim()) // Remove extra spaces
+      parsedQuery.values
         .filter(
           (ref) =>
             /^[0-9]+$/.test(ref) && // Validate numeric format
@@ -130,11 +136,9 @@ router.get("/", async function (req: express.Request, res: express.Response) {
       .filter(
         (input) =>
           !(
-            (
-              /^[a-fA-F0-9]{64}$/.test(input) || // Valid hash format
-              (/^[0-9]+$/.test(input) &&
-                BigInt(input) <= BigInt("18446744073709551615"))
-            ) // Valid height format
+            /^[a-fA-F0-9]{64}$/.test(input) || // Valid hash format
+            (/^[0-9]+$/.test(input) &&
+              BigInt(input) <= BigInt("18446744073709551615")) // Valid height format
           ),
       )
       .join(", ");

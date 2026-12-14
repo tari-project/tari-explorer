@@ -10,7 +10,6 @@
 // tari-proto.pin.json, so a re-pointed tag can never silently change the build.
 // Review the resulting `git diff` -- proto changes routinely break codegen.
 
-import fs from "node:fs";
 import path from "node:path";
 import { Command } from "commander";
 import {
@@ -20,6 +19,7 @@ import {
   resolveRef,
   writePin,
 } from "./protoPin.js";
+import { replaceDirectoryAtomically } from "../utils/viewHelpers.js";
 
 const cli = new Command();
 cli
@@ -47,9 +47,11 @@ async function main() {
     console.log(`Restoring pinned snapshot ${pin.tag} (${pin.sha})`);
   }
 
-  // Clear the directory first so files deleted upstream do not linger.
-  await fs.promises.rm(pin.protoPath, { recursive: true, force: true });
-  const names = await downloadProtos(pin, sha, pin.protoPath);
+  // Download into a sibling staging directory first so failed downloads never
+  // wipe the existing vendored .proto snapshot.
+  const names = await replaceDirectoryAtomically(pin.protoPath, (stagingDir) =>
+    downloadProtos(pin, sha, stagingDir),
+  );
 
   for (const name of names) {
     console.log(`   downloaded ${path.join(pin.protoPath, name)}`);

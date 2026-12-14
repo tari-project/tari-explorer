@@ -1,3 +1,3 @@
-<h1>{{message}}</h1>
-<h2>{{error.status}}</h2>
-<pre>{{error.stack}}</pre>
+<h1>{{#if message}}{{message}}{{else if error}}{{error}}{{/if}}</h1>
+{{#if error.status}}<h2>{{error.status}}</h2>{{/if}}
+{{#if error.stack}}<pre>{{error.stack}}</pre>{{/if}}

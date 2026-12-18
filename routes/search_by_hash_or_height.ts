@@ -169,6 +169,7 @@ router.get("/", async function (req: express.Request, res: express.Response) {
   let headerByHeightError: string | undefined;
   if (heightsMap.size !== 0) {
     for (const height of heights) {
+      if (signal.aborted) break;
       try {
         const blocks = await cache.get(
           (args) => client.getBlocks(args, { signal }),
@@ -213,6 +214,7 @@ router.get("/", async function (req: express.Request, res: express.Response) {
   const headerByHashResult: SearchResult[] = [];
   let headerByHashError: string | undefined;
   for (const hash of binaryHashes) {
+    if (signal.aborted) break;
     try {
       const block_header = await client.getHeaderByHash(
         { hash: hash },
@@ -255,6 +257,7 @@ router.get("/", async function (req: express.Request, res: express.Response) {
   let payrefResult: SearchResult[] = [];
   let payrefError: string | undefined;
   try {
+    signal.throwIfAborted();
     const result = await collectAsyncIterable(
       client.searchPaymentReferences(
         {
@@ -304,6 +307,7 @@ router.get("/", async function (req: express.Request, res: express.Response) {
   let outputHashesResult: SearchResult[] = [];
   let outputHashesError: string | undefined;
   try {
+    signal.throwIfAborted();
     const result = await collectAsyncIterable(
       client.searchPaymentReferencesViaOutputHash(
         {
@@ -364,6 +368,7 @@ router.get("/", async function (req: express.Request, res: express.Response) {
   let commitmentResult: SearchResult[] = [];
   let commitmentError: string | undefined;
   for (const binaryHash of binaryHashes) {
+    if (signal.aborted) break;
     try {
       const result = await collectAsyncIterable(
         client.searchUtxos({ commitments: [binaryHash] }, { signal }),
@@ -403,7 +408,8 @@ router.get("/", async function (req: express.Request, res: express.Response) {
     }
   }
 
-  // Aborted calls fail fast, so the searches above finish quickly once the signal fires.
+  // Streaming calls still run in full when started with an already-aborted signal, so
+  // each search above checks the signal before calling the base node.
   if (disconnected.signal.aborted) return;
   if (deadline.aborted) {
     const error = "search timed out";

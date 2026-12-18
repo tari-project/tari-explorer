@@ -34,19 +34,19 @@ router.get("/", async function (req: express.Request, res: express.Response) {
   const client = createClient();
   const nonces = ((req.query.nonces || "") as string)
     .split(",")
-    .map((ref) => ref.trim().toLowerCase())
-    .filter((ref) => /^[a-fA-F0-9]{64}$/.test(ref));
+    .map((ref) => ref.trim().toLowerCase());
   const signatures = ((req.query.signatures || "") as string)
     .split(",")
-    .map((ref) => ref.trim().toLowerCase())
-    .filter((ref) => /^[a-fA-F0-9]{64}$/.test(ref));
+    .map((ref) => ref.trim().toLowerCase());
 
+  // Entries are paired by position, so any invalid entry rejects the whole request.
+  // An empty parameter splits to [""], which fails the format check.
   if (
-    nonces.length === 0 ||
-    signatures.length === 0 ||
-    nonces.length !== signatures.length
+    nonces.length !== signatures.length ||
+    ![...nonces, ...signatures].every((ref) => /^[a-f0-9]{64}$/.test(ref))
   ) {
-    const error = "nonces and signatures must be matching non-empty lists";
+    const error =
+      "nonces and signatures must be equal-length lists of 64-character hex values";
     res.status(404);
     if (req.query.json !== undefined) {
       res.json({ error });

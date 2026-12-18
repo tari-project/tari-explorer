@@ -27,6 +27,8 @@ import { sanitizeBigInts } from "../utils/sanitizeObject.js";
 import { collectAsyncIterable } from "../utils/grpcHelpers.js";
 const router = express.Router();
 
+const SEARCH_DEADLINE_MS = 30_000;
+
 router.get("/", async function (req: express.Request, res: express.Response) {
   res.setHeader("Cache-Control", cacheSettings.newBlocks);
   const client = createClient();
@@ -60,10 +62,14 @@ router.get("/", async function (req: express.Request, res: express.Response) {
       signature: Buffer.from(signatures[i], "hex"),
     });
   }
+  const disconnected = new AbortController();
+  res.on("close", () => disconnected.abort());
+  const deadline = AbortSignal.timeout(SEARCH_DEADLINE_MS);
+  const signal = AbortSignal.any([disconnected.signal, deadline]);
   let result;
   try {
     result = await collectAsyncIterable(
-      client.searchKernels({ signatures: params }),
+      client.searchKernels({ signatures: params }, { signal }),
     );
     result = result.flatMap((block: any) =>
       block.block.body.kernels
@@ -91,6 +97,16 @@ router.get("/", async function (req: express.Request, res: express.Response) {
         })),
     );
   } catch (error) {
+    if (disconnected.signal.aborted) return;
+    if (deadline.aborted) {
+      res.status(504);
+      if (req.query.json !== undefined) {
+        res.json({ error: "search timed out" });
+      } else {
+        res.render("error", { error: "search timed out" });
+      }
+      return;
+    }
     res.status(404);
     if (req.query.json !== undefined) {
       res.json({ error: error });

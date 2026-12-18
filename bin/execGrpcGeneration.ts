@@ -9,23 +9,55 @@
 
 import { spawnSync } from "node:child_process";
 import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const script =
-  os.platform() === "win32" ? "grpc:generate:win" : "grpc:generate:unix";
+export type CodegenScript = "grpc:generate:win" | "grpc:generate:unix";
+type PlatformName = ReturnType<typeof os.platform>;
 
-const result = spawnSync("npm", ["run", script], {
-  stdio: "inherit",
-  shell: os.platform() === "win32",
-});
-
-if (result.error) {
-  console.error(`Failed to run ${script}: ${result.error.message}`);
-  process.exit(1);
+export function resolveCodegenScript(
+  platform: PlatformName = os.platform(),
+): CodegenScript {
+  return platform === "win32" ? "grpc:generate:win" : "grpc:generate:unix";
 }
 
-if (result.status !== 0) {
-  console.error(
-    `gRPC code generation failed (${script} exited ${result.status})`,
-  );
-  process.exit(result.status ?? 1);
+export function formatCodegenFailure(
+  script: CodegenScript,
+  status: number | null,
+  signal: string | null,
+): string {
+  if (signal) {
+    return `gRPC code generation failed (${script} terminated by signal ${signal})`;
+  }
+  return `gRPC code generation failed (${script} exited ${status ?? "unknown"})`;
+}
+
+function runCodegen(): void {
+  const platform = os.platform();
+  const script = resolveCodegenScript(platform);
+  const npmBin = platform === "win32" ? "npm.cmd" : "npm";
+
+  const result = spawnSync(npmBin, ["run", script], {
+    stdio: "inherit",
+    shell: platform === "win32",
+  });
+
+  if (result.error) {
+    console.error(`Failed to run ${script}: ${result.error.message}`);
+    process.exit(1);
+  }
+
+  if (result.status !== 0) {
+    console.error(formatCodegenFailure(script, result.status, result.signal));
+    process.exit(result.status ?? 1);
+  }
+}
+
+const isEntrypoint =
+  process.argv[1] !== undefined &&
+  path.resolve(process.argv[1]) ===
+    path.resolve(fileURLToPath(import.meta.url));
+
+if (isEntrypoint) {
+  runCodegen();
 }

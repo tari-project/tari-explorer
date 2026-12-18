@@ -8,6 +8,8 @@ import { app } from "./app.js";
 import debugLib from "debug";
 import http from "http";
 import JSONbig from "json-bigint";
+import { normalizePort } from "./utils/serverPort.js";
+
 const JSONbigFunc = JSONbig({ useNativeBigInt: true });
 global.JSON = JSONbigFunc as any;
 
@@ -17,42 +19,22 @@ const debug = debugLib("tari-explorer:server");
  * Get port from environment and store in Express.
  */
 
-const port = normalizePort(process.env.PORT || "4000");
+const rawPort = process.env.PORT || "4000";
+const port = normalizePort(rawPort);
+if (port === false) {
+  console.error(`Invalid PORT value: ${JSON.stringify(rawPort)}`);
+  process.exit(1);
+}
 app.set("port", port);
 
 /**
- * Create HTTP server.
+ * Create HTTP server and attach listeners before calling listen().
  */
 
 const server = http.createServer(app);
-
-/**
- * Listen on provided port, on all network interfaces.
- */
-
-server.listen(port);
 server.on("error", onError);
 server.on("listening", onListening);
-
-/**
- * Normalize a port into a number, string, or false.
- */
-
-function normalizePort(val: string): number | string | false {
-  const port = parseInt(val, 10);
-
-  if (isNaN(port)) {
-    // named pipe
-    return val;
-  }
-
-  if (port >= 0) {
-    // port number
-    return port;
-  }
-
-  return false;
-}
+server.listen(port);
 
 /**
  * Event listener for HTTP server "error" event.

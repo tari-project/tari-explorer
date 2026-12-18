@@ -17,7 +17,8 @@
     "fmt": "prettier --end-of-line auto -w **/*.{ts,hbs}",
     "check-fmt": "prettier --end-of-line auto -c .",
     "lint": "eslint . ",
-    "lint-fix": "eslint --fix ."
+    "lint-fix": "eslint --fix .",
+    "test": "npx tsx --test script.test.ts"
   },
   "dependencies": {
     "@grpc/grpc-js": "^1.13.4",

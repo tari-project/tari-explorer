@@ -28,6 +28,10 @@ import { sanitizeBigInts } from "../utils/sanitizeObject.js";
 import { collectAsyncIterable } from "../utils/grpcHelpers.js";
 const router = express.Router();
 
+// Each item costs one or more sequential base node calls, so bound both the item count and the total time.
+const MAX_SEARCH_ITEMS = 50;
+const SEARCH_DEADLINE_MS = 30_000;
+
 export interface SearchResult {
   payment_reference_hex?: string;
   block_height?: string;
@@ -67,6 +71,16 @@ router.get("/", async function (req: express.Request, res: express.Response) {
         .map((ref) => ref.trim().toLowerCase()), // Remove extra spaces
     ),
   );
+  if (all_inputs.length > MAX_SEARCH_ITEMS) {
+    const error = `too many hashes or heights: ${all_inputs.length}, max ${MAX_SEARCH_ITEMS}`;
+    res.status(404);
+    if (req.query.json !== undefined) {
+      res.json({ error });
+    } else {
+      res.render("error", { error });
+    }
+    return;
+  }
 
   // Input processing - extract hashes
   const hashes = Array.from(
@@ -130,11 +144,9 @@ router.get("/", async function (req: express.Request, res: express.Response) {
       .filter(
         (input) =>
           !(
-            (
-              /^[a-fA-F0-9]{64}$/.test(input) || // Valid hash format
-              (/^[0-9]+$/.test(input) &&
-                BigInt(input) <= BigInt("18446744073709551615"))
-            ) // Valid height format
+            /^[a-fA-F0-9]{64}$/.test(input) || // Valid hash format
+            (/^[0-9]+$/.test(input) &&
+              BigInt(input) <= BigInt("18446744073709551615")) // Valid height format
           ),
       )
       .join(", ");
@@ -147,13 +159,21 @@ router.get("/", async function (req: express.Request, res: express.Response) {
     return;
   }
 
+  const disconnected = new AbortController();
+  res.on("close", () => disconnected.abort());
+  const deadline = AbortSignal.timeout(SEARCH_DEADLINE_MS);
+  const signal = AbortSignal.any([disconnected.signal, deadline]);
+
   // Searching for blocks by height
   const headerByHeightResult: SearchResult[] = [];
   let headerByHeightError: string | undefined;
   if (heightsMap.size !== 0) {
     for (const height of heights) {
       try {
-        const blocks = await cache.get(client.getBlocks, { heights: [height] });
+        const blocks = await cache.get(
+          (args) => client.getBlocks(args, { signal }),
+          { heights: [height] },
+        );
         for (const historical_block of blocks) {
           const mapped = {
             payment_reference_hex: undefined,
@@ -194,7 +214,10 @@ router.get("/", async function (req: express.Request, res: express.Response) {
   let headerByHashError: string | undefined;
   for (const hash of binaryHashes) {
     try {
-      const block_header = await client.getHeaderByHash({ hash: hash });
+      const block_header = await client.getHeaderByHash(
+        { hash: hash },
+        { signal },
+      );
       if (block_header !== undefined) {
         const result = {
           payment_reference_hex: undefined,
@@ -233,10 +256,13 @@ router.get("/", async function (req: express.Request, res: express.Response) {
   let payrefError: string | undefined;
   try {
     const result = await collectAsyncIterable(
-      client.searchPaymentReferences({
-        payment_reference_hex: hexHashes,
-        include_spent: true,
-      }),
+      client.searchPaymentReferences(
+        {
+          payment_reference_hex: hexHashes,
+          include_spent: true,
+        },
+        { signal },
+      ),
     );
     payrefResult = result.map((output: any) => ({
       payment_reference_hex: output.payment_reference_hex,
@@ -279,9 +305,12 @@ router.get("/", async function (req: express.Request, res: express.Response) {
   let outputHashesError: string | undefined;
   try {
     const result = await collectAsyncIterable(
-      client.searchPaymentReferencesViaOutputHash({
-        hashes: binaryHashes,
-      }),
+      client.searchPaymentReferencesViaOutputHash(
+        {
+          hashes: binaryHashes,
+        },
+        { signal },
+      ),
     );
     outputHashesResult = result.map((output: any) => ({
       payment_reference_hex: output.payment_reference_hex,
@@ -337,7 +366,7 @@ router.get("/", async function (req: express.Request, res: express.Response) {
   for (const binaryHash of binaryHashes) {
     try {
       const result = await collectAsyncIterable(
-        client.searchUtxos({ commitments: [binaryHash] }),
+        client.searchUtxos({ commitments: [binaryHash] }, { signal }),
       );
       const matches = result.flatMap((block: any) =>
         block.block.body.outputs
@@ -372,6 +401,19 @@ router.get("/", async function (req: express.Request, res: express.Response) {
         hashData.assigned = true;
       }
     }
+  }
+
+  // Aborted calls fail fast, so the searches above finish quickly once the signal fires.
+  if (disconnected.signal.aborted) return;
+  if (deadline.aborted) {
+    const error = "search timed out";
+    res.status(504);
+    if (req.query.json !== undefined) {
+      res.json({ error });
+    } else {
+      res.render("error", { error });
+    }
+    return;
   }
 
   if (

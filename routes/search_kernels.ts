@@ -44,7 +44,13 @@ router.get("/", async function (req: express.Request, res: express.Response) {
     signatures.length === 0 ||
     nonces.length !== signatures.length
   ) {
+    const error = "nonces and signatures must be matching non-empty lists";
     res.status(404);
+    if (req.query.json !== undefined) {
+      res.json({ error });
+    } else {
+      res.render("error", { error });
+    }
     return;
   }
   const params: { public_nonce: Buffer; signature: Buffer }[] = [];

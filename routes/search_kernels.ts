@@ -34,14 +34,16 @@ router.get("/", async function (req: express.Request, res: express.Response) {
   const client = createClient();
   const nonces = ((req.query.nonces || "") as string)
     .split(",")
-    .map((ref) => ref.trim().toLowerCase());
+    .map((ref) => ref.trim().toLowerCase())
+    .filter((ref) => ref !== "");
   const signatures = ((req.query.signatures || "") as string)
     .split(",")
-    .map((ref) => ref.trim().toLowerCase());
+    .map((ref) => ref.trim().toLowerCase())
+    .filter((ref) => ref !== "");
 
   // Entries are paired by position, so any invalid entry rejects the whole request.
-  // An empty parameter splits to [""], which fails the format check.
   if (
+    nonces.length === 0 ||
     nonces.length !== signatures.length ||
     ![...nonces, ...signatures].every((ref) => /^[a-f0-9]{64}$/.test(ref))
   ) {
